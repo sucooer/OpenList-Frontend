@@ -161,6 +161,15 @@ build_project() {
     log_info "Applying fork-custom i18n patches..."
     node ./scripts/i18n-patch.mjs
 
+    # Fail loudly if no translations were fetched: shipping an English-only
+    # dist is worse than a failed build, it silently drops 20+ languages.
+    lang_count=$(find src/lang -mindepth 1 -maxdepth 1 -type d | wc -l)
+    if [[ "$lang_count" -le 1 ]]; then
+        log_error "No translations in src/lang (only en found). Crowdin download and the edge-release fallback both failed; refusing to build an English-only dist."
+        exit 1
+    fi
+    log_info "i18n ready: $lang_count languages in src/lang."
+
     log_step "==== Building project ===="
     pnpm build
 }
@@ -168,6 +177,24 @@ build_project() {
 # Fetch i18n files from release if skip-i18n flag is set
 fetch_i18n_from_release() {
     local release_tag=${1:-edge}
+
+    # Prefer a direct release-asset download: it needs no GitHub API call,
+    # so it cannot fail on the unauthenticated API rate limit that Actions
+    # runners commonly hit (that silent failure is how the 2026-11-30 edge
+    # build shipped English-only). The API lookup below stays as a fallback
+    # for tags whose asset URL differs.
+    log_info "Trying direct download of i18n.tar.gz from the $release_tag release..."
+    if curl -fsSL -o "i18n.tar.gz" "https://github.com/OpenListTeam/OpenList-Frontend/releases/download/${release_tag}/i18n.tar.gz"; then
+        if tar -xzf i18n.tar.gz -C src/lang; then
+            log_info "i18n files extracted to src/lang/"
+            rm -f i18n.tar.gz
+            return 0
+        fi
+        log_warning "Failed to extract i18n.tar.gz."
+    else
+        log_warning "Direct download of i18n.tar.gz failed."
+    fi
+    rm -f i18n.tar.gz
 
     log_warning "Trying to fetch i18n files from GitHub release: $release_tag"
     release_response=$(curl -fsSL "https://api.github.com/repos/OpenListTeam/OpenList-Frontend/releases/tags/$release_tag") || {
